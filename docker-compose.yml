@@ -1,0 +1,77 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: verification_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-verifier}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-verifier_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-verification_db}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-verifier} -d ${POSTGRES_DB:-verification_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  fastapi-backend:
+    build:
+      context: ./backend-fastapi
+      dockerfile: Dockerfile
+    container_name: verification_fastapi
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://verifier:verifier_secret@db:5432/verification_db}
+      NODE_SERVICE_URL: http://node-service:${NODE_SERVICE_PORT:-4000}
+    ports:
+      - "${FASTAPI_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  node-service:
+    build:
+      context: ./node-service
+      dockerfile: Dockerfile
+    container_name: verification_node_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://verifier:verifier_secret@db:5432/verification_db}
+      FASTAPI_INTERNAL_URL: ${FASTAPI_INTERNAL_URL:-http://fastapi-backend:8000}
+      PORT: ${NODE_SERVICE_PORT:-4000}
+    ports:
+      - "${NODE_SERVICE_PORT:-4000}:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+      fastapi-backend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend-react
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+        VITE_NODE_SERVICE_URL: ${VITE_NODE_SERVICE_URL:-http://localhost:4000}
+    container_name: verification_frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      fastapi-backend:
+        condition: service_healthy
+      node-service:
+        condition: service_started
+
+volumes:
+  pgdata:
